@@ -178,6 +178,9 @@ export function DataOwnershipView({
             </div>
             <div className="text-[11px] text-[#7D6C62]">
               across {stats.circleCount} circles
+              {stats.archivedPeopleCount > 0 && (
+                <span> + {stats.archivedPeopleCount} archived</span>
+              )}
             </div>
           </div>
 
@@ -188,6 +191,9 @@ export function DataOwnershipView({
             </div>
             <div className="text-[11px] text-[#7D6C62]">
               + {stats.lifeDateCount} life dates
+              {stats.openFollowUpCount > 0 && (
+                <span> · {stats.openFollowUpCount} open threads</span>
+              )}
             </div>
           </div>
         </div>

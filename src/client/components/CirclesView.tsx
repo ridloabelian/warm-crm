@@ -1,38 +1,93 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
+  ArchiveRestore,
   Check,
   MapPin,
   MessageCircleHeart,
   Pencil,
+  Plus,
   Search,
   SlidersHorizontal,
   Users
 } from 'lucide-react';
 import type { Circle, PersonEnriched, WarmthStatus } from '../../shared/types.js';
-import { CIRCLE_PALETTES, WARMTH_STYLE } from '../lib/api.js';
+import { CIRCLE_PALETTES, WARMTH_STYLE, api } from '../lib/api.js';
 
 interface CirclesViewProps {
   circles: Circle[];
   people: PersonEnriched[];
+  archivedPeopleCount: number;
+  refreshKey: number;
   onUpdateCircleCadence: (circleId: string, cadenceDays: number) => Promise<void>;
   onOpenPerson: (personId: string) => void;
   onLogCatchUp: (person: PersonEnriched) => void;
   onOpenNewPerson: (circleId?: string) => void;
+  onOpenNewCircle: () => void;
+  onOpenEditCircle: (circle: Circle) => void;
+  onUnarchivePerson: (person: PersonEnriched) => Promise<void>;
 }
 
 export function CirclesView({
   circles,
   people,
+  archivedPeopleCount,
+  refreshKey,
   onUpdateCircleCadence,
   onOpenPerson,
   onLogCatchUp,
-  onOpenNewPerson
+  onOpenNewPerson,
+  onOpenNewCircle,
+  onOpenEditCircle,
+  onUnarchivePerson
 }: CirclesViewProps) {
   const [selectedCircleId, setSelectedCircleId] = useState<string>('all');
-  const [statusFilter, setStatusFilter] = useState<'all' | 'overdue' | 'warm'>('all');
+  const [statusFilter, setStatusFilter] = useState<
+    'all' | 'overdue' | 'warm' | 'archived'
+  >('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [editingCircleId, setEditingCircleId] = useState<string | null>(null);
   const [cadenceDraft, setCadenceDraft] = useState<string>('');
+  const [archivedPeople, setArchivedPeople] = useState<PersonEnriched[]>([]);
+  const [loadingArchived, setLoadingArchived] = useState(false);
+  const [archivedError, setArchivedError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (
+      selectedCircleId !== 'all' &&
+      !circles.some((c) => c.id === selectedCircleId)
+    ) {
+      setSelectedCircleId('all');
+    }
+  }, [circles, selectedCircleId]);
+
+  useEffect(() => {
+    if (statusFilter !== 'archived') return;
+    let cancelled = false;
+    setLoadingArchived(true);
+    setArchivedError(null);
+    api
+      .listPeople({ includeArchived: true })
+      .then((res) => {
+        if (!cancelled) {
+          setArchivedPeople(res.people.filter((p) => p.archived));
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setArchivedError(
+            err instanceof Error ? err.message : 'Failed to load archived people.'
+          );
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setLoadingArchived(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [statusFilter, refreshKey]);
 
   const memberStatsByCircle = useMemo(() => {
     const map = new Map<string, { total: number; overdue: number }>();
@@ -52,7 +107,8 @@ export function CirclesView({
 
   const filteredPeople = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return people
+    const source = statusFilter === 'archived' ? archivedPeople : people;
+    return source
       .filter((p) => {
         if (selectedCircleId !== 'all' && p.circleId !== selectedCircleId) {
           return false;
@@ -78,7 +134,7 @@ export function CirclesView({
         return searchable.includes(q);
       })
       .sort((a, b) => a.cadence.warmthScore - b.cadence.warmthScore);
-  }, [people, selectedCircleId, statusFilter, searchQuery]);
+  }, [people, archivedPeople, selectedCircleId, statusFilter, searchQuery]);
 
   const startEditCadence = (circle: Circle) => {
     setEditingCircleId(circle.id);
@@ -93,6 +149,25 @@ export function CirclesView({
 
   return (
     <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="font-editorial text-xl font-semibold text-[#2B2420]">
+            Intentional Circles
+          </h2>
+          <p className="text-xs text-[#6F6158]">
+            Click a circle name to filter, click its cadence to adjust rhythm, or edit to customize.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={onOpenNewCircle}
+          className="inline-flex items-center gap-1.5 rounded-xl border border-[#DFD2C2] bg-[#FFFDF9] px-3 py-2 text-xs font-semibold text-[#2B2420] shadow-xs transition hover:border-[#C86D51]/60 hover:bg-[#FBF5ED]"
+        >
+          <Plus className="h-3.5 w-3.5 text-[#C86D51]" />
+          New Circle
+        </button>
+      </div>
+
       {/* Circle Cards */}
       <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         {circles.map((circle) => {
@@ -126,9 +201,19 @@ export function CirclesView({
                       {circle.name}
                     </h3>
                   </button>
-                  <span className="rounded-full bg-[#F4EDE3] px-2 py-0.5 text-xs font-medium text-[#5E5048]">
-                    {stat.total}/{circle.targetSize}
-                  </span>
+                  <div className="flex items-center gap-1">
+                    <span className="rounded-full bg-[#F4EDE3] px-2 py-0.5 text-xs font-medium text-[#5E5048]">
+                      {stat.total}/{circle.targetSize}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => onOpenEditCircle(circle)}
+                      title={`Edit ${circle.name}`}
+                      className="rounded-lg p-1 text-[#8C7B70] hover:bg-[#F4EDE3] hover:text-[#2B2420]"
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
                 </div>
 
                 <p className="mt-1.5 text-xs leading-relaxed text-[#6F6158]">
@@ -215,7 +300,7 @@ export function CirclesView({
             All Circles ({people.length})
           </button>
 
-          {(['all', 'overdue', 'warm'] as const).map((status) => (
+          {(['all', 'overdue', 'warm', 'archived'] as const).map((status) => (
             <button
               key={status}
               type="button"
@@ -230,21 +315,35 @@ export function CirclesView({
                 ? 'All Warmth'
                 : status === 'overdue'
                   ? 'Needs Catch-Up'
-                  : 'Warm'}
+                  : status === 'warm'
+                    ? 'Warm'
+                    : `Archived (${archivedPeopleCount})`}
             </button>
           ))}
         </div>
       </section>
 
       {/* People Grid */}
-      {filteredPeople.length === 0 ? (
+      {statusFilter === 'archived' && loadingArchived ? (
+        <div className="warm-card rounded-2xl p-10 text-center text-sm text-[#6F6158]">
+          Loading archived contacts...
+        </div>
+      ) : statusFilter === 'archived' && archivedError ? (
+        <div className="rounded-2xl border border-[#E8C4B6] bg-[#F8E7E0] p-6 text-center text-xs font-medium text-[#9A4329]">
+          {archivedError}
+        </div>
+      ) : filteredPeople.length === 0 ? (
         <div className="warm-card rounded-2xl p-10 text-center">
           <Users className="mx-auto h-8 w-8 text-[#9E8B7E]" />
           <p className="mt-2 font-editorial text-lg font-medium text-[#2B2420]">
-            No matching people in this view
+            {statusFilter === 'archived'
+              ? 'No archived contacts match this filter'
+              : 'No matching people in this view'}
           </p>
           <p className="mt-1 text-sm text-[#6F6158]">
-            Try clearing your filter or add someone into one of your intentional circles.
+            {statusFilter === 'archived'
+              ? 'When you gently archive a contact from their profile, they rest here with their full history intact.'
+              : 'Try clearing your filter or add someone into one of your intentional circles.'}
           </p>
         </div>
       ) : (
@@ -275,12 +374,24 @@ export function CirclesView({
                           {person.circleName}
                         </span>
                         <span
-                          className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${warmth.pill}`}
+                          className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                            person.archived
+                              ? 'bg-[#EFE9E1] text-[#6F6158]'
+                              : warmth.pill
+                          }`}
                         >
-                          {person.cadence.isSnoozed
-                            ? 'Snoozed'
-                            : warmth.label}
+                          {person.archived
+                            ? 'Archived'
+                            : person.cadence.isSnoozed
+                              ? 'Snoozed'
+                              : warmth.label}
                         </span>
+                        {!person.archived && person.openFollowUpCount > 0 && (
+                          <span className="rounded-full bg-[#F9EEDB] px-2 py-0.5 text-[11px] font-medium text-[#8A561B]">
+                            {person.openFollowUpCount} open{' '}
+                            {person.openFollowUpCount === 1 ? 'thread' : 'threads'}
+                          </span>
+                        )}
                       </div>
                     </div>
 
@@ -324,14 +435,25 @@ export function CirclesView({
                 </div>
 
                 <div className="mt-4 flex items-center justify-between gap-2 border-t border-[#EFE7DC] pt-3">
-                  <button
-                    type="button"
-                    onClick={() => onLogCatchUp(person)}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#F8E7E0] px-2.5 py-1.5 text-xs font-semibold text-[#9A4329] hover:bg-[#F2D6CA]"
-                  >
-                    <MessageCircleHeart className="h-3.5 w-3.5" />
-                    Log catch-up
-                  </button>
+                  {person.archived ? (
+                    <button
+                      type="button"
+                      onClick={() => void onUnarchivePerson(person)}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#E7F0E9] px-2.5 py-1.5 text-xs font-semibold text-[#3B5941] hover:bg-[#D7E6DA]"
+                    >
+                      <ArchiveRestore className="h-3.5 w-3.5" />
+                      Restore
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => onLogCatchUp(person)}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#F8E7E0] px-2.5 py-1.5 text-xs font-semibold text-[#9A4329] hover:bg-[#F2D6CA]"
+                    >
+                      <MessageCircleHeart className="h-3.5 w-3.5" />
+                      Log catch-up
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => onOpenPerson(person.id)}

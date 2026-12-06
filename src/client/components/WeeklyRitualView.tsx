@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import {
+  BookmarkCheck,
   CalendarHeart,
   Check,
   Clock,
@@ -10,7 +11,9 @@ import {
   Sparkles,
   Sun
 } from 'lucide-react';
+import { formatShortISODate } from '../../shared/dates.js';
 import type {
+  FollowUpThreadItem,
   PersonEnriched,
   WeeklyRitualResponse
 } from '../../shared/types.js';
@@ -18,9 +21,15 @@ import { CIRCLE_PALETTES, WARMTH_STYLE } from '../lib/api.js';
 
 interface WeeklyRitualViewProps {
   ritual: WeeklyRitualResponse;
+  openFollowUps: FollowUpThreadItem[];
   totalPeopleCount: number;
   onLogCatchUp: (person: PersonEnriched) => void;
   onSnoozeWeek: (personId: string) => void;
+  onToggleFollowUpDone: (
+    interactionId: string,
+    done: boolean,
+    personName: string
+  ) => Promise<void>;
   onOpenPerson: (personId: string) => void;
   onGoToData: () => void;
   onOpenNewPerson: () => void;
@@ -28,9 +37,11 @@ interface WeeklyRitualViewProps {
 
 export function WeeklyRitualView({
   ritual,
+  openFollowUps,
   totalPeopleCount,
   onLogCatchUp,
   onSnoozeWeek,
+  onToggleFollowUpDone,
   onOpenPerson,
   onGoToData,
   onOpenNewPerson
@@ -193,14 +204,31 @@ export function WeeklyRitualView({
                     <p className="mt-1 text-sm leading-relaxed text-[#2B2420]">
                       {person.lastInteractionLine}
                     </p>
-                    {person.lastInteraction?.followUp && (
-                      <p className="mt-2 rounded-lg bg-[#FFFDF9] px-2.5 py-1.5 text-xs text-[#6F6158]">
-                        <span className="font-semibold text-[#9A4329]">
-                          Thread:{' '}
-                        </span>
-                        {person.lastInteraction.followUp}
-                      </p>
-                    )}
+                    {person.lastInteraction?.followUp &&
+                      !person.lastInteraction.followUpDone && (
+                        <div className="mt-2 flex items-start justify-between gap-2 rounded-lg bg-[#FFFDF9] px-2.5 py-1.5 text-xs text-[#6F6158]">
+                          <p>
+                            <span className="font-semibold text-[#9A4329]">
+                              Thread:{' '}
+                            </span>
+                            {person.lastInteraction.followUp}
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void onToggleFollowUpDone(
+                                person.lastInteraction!.id,
+                                true,
+                                person.name
+                              )
+                            }
+                            title="Mark follow-up done"
+                            className="shrink-0 rounded-md border border-[#DFD2C2] p-1 text-[#5D7A63] hover:bg-[#E7F0E9]"
+                          >
+                            <Check className="h-3 w-3" />
+                          </button>
+                        </div>
+                      )}
                   </div>
 
                   {/* Upcoming life date */}
@@ -295,6 +323,74 @@ export function WeeklyRitualView({
             );
           })}
         </div>
+      )}
+
+      {openFollowUps.length > 0 && (
+        <section className="warm-card rounded-2xl p-5 sm:p-6">
+          <div className="mb-3 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <BookmarkCheck className="h-4 w-4 text-[#C86D51]" />
+              <h3 className="font-editorial text-lg font-semibold text-[#2B2420]">
+                Open Follow-Up Threads ({openFollowUps.length})
+              </h3>
+            </div>
+            <span className="text-xs text-[#7D6C62]">
+              Check off small promises &amp; check-ins
+            </span>
+          </div>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            {openFollowUps.map((item) => {
+              const palette = CIRCLE_PALETTES[item.circleColor];
+              return (
+                <div
+                  key={item.interactionId}
+                  className="flex items-start justify-between gap-3 rounded-xl border border-[#E8DFD3] bg-[#FCF9F4] p-3.5"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => onOpenPerson(item.personId)}
+                        className="text-sm font-semibold text-[#2B2420] hover:text-[#C86D51]"
+                      >
+                        {item.personName}
+                      </button>
+                      <span
+                        className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${palette.badge}`}
+                      >
+                        {item.circleName}
+                      </span>
+                      <span className="text-[11px] text-[#7D6C62]">
+                        {formatShortISODate(item.occurredAt)}
+                      </span>
+                    </div>
+                    <p className="mt-1 text-xs font-medium text-[#7D4F18]">
+                      {item.followUp}
+                    </p>
+                    <p className="mt-0.5 line-clamp-1 text-[11px] text-[#6F6158]">
+                      From: {item.summary}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void onToggleFollowUpDone(
+                        item.interactionId,
+                        true,
+                        item.personName
+                      )
+                    }
+                    title="Mark follow-up done"
+                    className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[#C1D6C5] bg-[#EFF5F0] px-2.5 py-1.5 text-[11px] font-semibold text-[#3B5941] hover:bg-[#DFECE1]"
+                  >
+                    <Check className="h-3.5 w-3.5" />
+                    Done
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </section>
       )}
 
       {ritual.upcomingLifeDates.length > 0 && (

@@ -3,8 +3,11 @@ import type {
   BootstrapResponse,
   Circle,
   CircleColorToken,
+  FollowUpThreadItem,
   Interaction,
   InteractionKind,
+  InteractionsPageResponse,
+  LifeDate,
   PersonEnriched,
   WarmthStatus
 } from '../../shared/types.js';
@@ -48,6 +51,20 @@ export const api = {
     );
   },
 
+  createCircle(payload: {
+    name: string;
+    cadenceDays: number;
+    targetSize: number;
+    description: string;
+    colorToken: CircleColorToken;
+  }): Promise<{ circle: Circle }> {
+    return requestJson<{ circle: Circle }>('/api/circles', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+  },
+
   updateCircle(
     id: string,
     payload: Partial<
@@ -59,6 +76,35 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
     });
+  },
+
+  deleteCircle(
+    id: string,
+    reassignToCircleId?: string
+  ): Promise<{ ok: boolean; movedPeopleCount: number }> {
+    const query = reassignToCircleId
+      ? `?reassignTo=${encodeURIComponent(reassignToCircleId)}`
+      : '';
+    return requestJson<{ ok: boolean; movedPeopleCount: number }>(
+      `/api/circles/${id}${query}`,
+      {
+        method: 'DELETE'
+      }
+    );
+  },
+
+  listPeople(options?: {
+    includeArchived?: boolean;
+    date?: string;
+  }): Promise<{ people: PersonEnriched[] }> {
+    const params = new URLSearchParams();
+    params.set('date', options?.date ?? todayLocalISO());
+    if (options?.includeArchived) {
+      params.set('includeArchived', 'true');
+    }
+    return requestJson<{ people: PersonEnriched[] }>(
+      `/api/people?${params.toString()}`
+    );
   },
 
   createPerson(payload: {
@@ -147,10 +193,69 @@ export const api = {
     );
   },
 
+  updateLifeDate(
+    id: string,
+    payload: Partial<{
+      label: string;
+      dateMonth: number;
+      dateDay: number;
+      dateYear: number | null;
+      recurringAnnual: boolean;
+      note: string;
+    }>
+  ): Promise<{ lifeDate: LifeDate; person: PersonEnriched }> {
+    return requestJson<{ lifeDate: LifeDate; person: PersonEnriched }>(
+      `/api/life-dates/${id}`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...payload, referenceDate: todayLocalISO() })
+      }
+    );
+  },
+
   deleteLifeDate(id: string): Promise<{ ok: boolean }> {
     return requestJson<{ ok: boolean }>(`/api/life-dates/${id}`, {
       method: 'DELETE'
     });
+  },
+
+  listFollowUps(
+    includeDone = false
+  ): Promise<{ followUps: FollowUpThreadItem[] }> {
+    const suffix = includeDone ? '?includeDone=true' : '';
+    return requestJson<{ followUps: FollowUpThreadItem[] }>(
+      `/api/follow-ups${suffix}`
+    );
+  },
+
+  queryInteractions(params: {
+    q?: string;
+    personId?: string;
+    circleId?: string;
+    kind?: InteractionKind | 'all';
+    followUp?: 'all' | 'open' | 'done';
+    limit?: number;
+    offset?: number;
+  }): Promise<InteractionsPageResponse> {
+    const qs = new URLSearchParams();
+    if (params.q?.trim()) qs.set('q', params.q.trim());
+    if (params.personId && params.personId !== 'all') {
+      qs.set('personId', params.personId);
+    }
+    if (params.circleId && params.circleId !== 'all') {
+      qs.set('circleId', params.circleId);
+    }
+    if (params.kind && params.kind !== 'all') qs.set('kind', params.kind);
+    if (params.followUp && params.followUp !== 'all') {
+      qs.set('followUp', params.followUp);
+    }
+    if (params.limit != null) qs.set('limit', String(params.limit));
+    if (params.offset != null) qs.set('offset', String(params.offset));
+    const queryString = qs.toString();
+    return requestJson<InteractionsPageResponse>(
+      `/api/interactions${queryString ? `?${queryString}` : ''}`
+    );
   },
 
   createInteraction(payload: {
@@ -160,11 +265,33 @@ export const api = {
     location: string;
     summary: string;
     followUp: string;
+    followUpDone?: boolean;
   }): Promise<{ interaction: Interaction; person: PersonEnriched }> {
     return requestJson<{ interaction: Interaction; person: PersonEnriched }>(
       '/api/interactions',
       {
         method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...payload, referenceDate: todayLocalISO() })
+      }
+    );
+  },
+
+  updateInteraction(
+    id: string,
+    payload: Partial<{
+      occurredAt: string;
+      kind: InteractionKind;
+      location: string;
+      summary: string;
+      followUp: string;
+      followUpDone: boolean;
+    }>
+  ): Promise<{ interaction: Interaction; person: PersonEnriched }> {
+    return requestJson<{ interaction: Interaction; person: PersonEnriched }>(
+      `/api/interactions/${id}`,
+      {
+        method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ ...payload, referenceDate: todayLocalISO() })
       }
