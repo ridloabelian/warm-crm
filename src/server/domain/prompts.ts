@@ -107,7 +107,7 @@ export function generateMeetupPrompt(
     );
   }
 
-  if (lastInteraction?.followUp.trim()) {
+  if (lastInteraction?.followUp.trim() && !lastInteraction.followUpDone) {
     starters.push(
       `Hey ${shortName}, been thinking of you — wanted to check in on ${lastInteraction.followUp
         .trim()

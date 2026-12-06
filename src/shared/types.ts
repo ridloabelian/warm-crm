@@ -63,6 +63,7 @@ export interface Interaction {
   location: string;
   summary: string;
   followUp: string;
+  followUpDone: boolean;
   rawInput: string;
   createdAt: string;
 }
@@ -95,6 +96,7 @@ export interface PersonEnriched extends PersonRecord {
   upcomingLifeDate: LifeDate | null;
   meetupPrompt: MeetupPrompt;
   interactionCount: number;
+  openFollowUpCount: number;
 }
 
 export interface UpcomingLifeDateItem extends LifeDate {
@@ -141,8 +143,10 @@ export interface WorkspaceStats {
   dbSizeBytes: number;
   circleCount: number;
   peopleCount: number;
+  archivedPeopleCount: number;
   interactionCount: number;
   lifeDateCount: number;
+  openFollowUpCount: number;
   sampleDataEnabled: boolean;
 }
 
@@ -152,11 +156,34 @@ export interface RecentInteractionItem extends Interaction {
   circleColor: CircleColorToken;
 }
 
+export interface FollowUpThreadItem {
+  interactionId: string;
+  personId: string;
+  personName: string;
+  circleName: string;
+  circleColor: CircleColorToken;
+  occurredAt: string;
+  kind: InteractionKind;
+  location: string;
+  summary: string;
+  followUp: string;
+  followUpDone: boolean;
+}
+
+export interface InteractionsPageResponse {
+  interactions: RecentInteractionItem[];
+  total: number;
+  limit: number;
+  offset: number;
+  hasMore: boolean;
+}
+
 export interface BootstrapResponse {
   referenceDate: string;
   circles: Circle[];
   people: PersonEnriched[];
   ritual: WeeklyRitualResponse;
   recentInteractions: RecentInteractionItem[];
+  openFollowUps: FollowUpThreadItem[];
   stats: WorkspaceStats;
 }

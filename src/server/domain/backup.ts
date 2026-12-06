@@ -266,9 +266,9 @@ export function importJsonBackup(
 
     const upsertInteraction = db.prepare(`
       INSERT INTO interactions (
-        id, person_id, occurred_at, kind, location, summary, follow_up, raw_input, created_at
+        id, person_id, occurred_at, kind, location, summary, follow_up, follow_up_done, raw_input, created_at
       ) VALUES (
-        @id, @personId, @occurredAt, @kind, @location, @summary, @followUp, @rawInput, @createdAt
+        @id, @personId, @occurredAt, @kind, @location, @summary, @followUp, @followUpDone, @rawInput, @createdAt
       )
       ON CONFLICT(id) DO UPDATE SET
         person_id = excluded.person_id,
@@ -277,6 +277,7 @@ export function importJsonBackup(
         location = excluded.location,
         summary = excluded.summary,
         follow_up = excluded.follow_up,
+        follow_up_done = excluded.follow_up_done,
         raw_input = excluded.raw_input
     `);
 
@@ -286,6 +287,9 @@ export function importJsonBackup(
       const safeKind: InteractionKind = VALID_KINDS.has(inter.kind)
         ? inter.kind
         : 'note';
+      const followUp = String(inter.followUp || '');
+      const followUpDone =
+        inter.followUpDone && followUp.trim() !== '' ? 1 : 0;
       upsertInteraction.run({
         id: inter.id,
         personId: inter.personId,
@@ -293,7 +297,8 @@ export function importJsonBackup(
         kind: safeKind,
         location: String(inter.location || ''),
         summary: String(inter.summary || ''),
-        followUp: String(inter.followUp || ''),
+        followUp,
+        followUpDone,
         rawInput: String(inter.rawInput || ''),
         createdAt: String(inter.createdAt || todayLocalISO())
       });
@@ -623,6 +628,7 @@ export function importCsvBackup(
             location: String(inter.location || ''),
             summary: String(inter.summary || ''),
             followUp: String(inter.followUp || ''),
+            followUpDone: Boolean(inter.followUpDone),
             rawInput: String(inter.rawInput || ''),
             createdAt: String(inter.createdAt || now)
           });
@@ -646,6 +652,7 @@ export function importCsvBackup(
           location: '',
           summary: lastSummary || 'Catch-up',
           followUp: '',
+          followUpDone: false,
           rawInput: '',
           createdAt: now
         });

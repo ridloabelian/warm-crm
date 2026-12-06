@@ -66,9 +66,9 @@ export function seedSampleData(
 
     const insertInteraction = db.prepare(`
       INSERT INTO interactions (
-        id, person_id, occurred_at, kind, location, summary, follow_up, raw_input, created_at
+        id, person_id, occurred_at, kind, location, summary, follow_up, follow_up_done, raw_input, created_at
       ) VALUES (
-        @id, @personId, @occurredAt, @kind, @location, @summary, @followUp, @rawInput, @createdAt
+        @id, @personId, @occurredAt, @kind, @location, @summary, @followUp, @followUpDone, @rawInput, @createdAt
       )
     `);
 
@@ -375,7 +375,7 @@ export function seedSampleData(
     ];
 
     for (const inter of interactionsData) {
-      insertInteraction.run(inter);
+      insertInteraction.run({ ...inter, followUpDone: 0 });
     }
 
     setMeta(db, 'sample_data_enabled', 'true');

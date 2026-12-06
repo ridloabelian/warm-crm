@@ -8,7 +8,11 @@ import {
 import type {
   BootstrapResponse,
   Circle,
+  CircleColorToken,
+  FollowUpThreadItem,
   Interaction,
+  InteractionKind,
+  InteractionsPageResponse,
   LifeDate,
   PersonEnriched,
   PersonRecord,
@@ -136,6 +140,10 @@ export function buildEnrichedPeople(
       referenceDateStr
     );
 
+    const openFollowUpCount = personInteractions.filter(
+      (inter) => inter.followUp.trim() !== '' && !inter.followUpDone
+    ).length;
+
     return {
       ...person,
       circleName: circle.name,
@@ -152,7 +160,8 @@ export function buildEnrichedPeople(
         lastInteraction,
         upcomingLifeDate
       ),
-      interactionCount: personInteractions.length
+      interactionCount: personInteractions.length,
+      openFollowUpCount
     };
   });
 }
@@ -193,32 +202,176 @@ export function buildWeeklyRitual(
   };
 }
 
+const VALID_COLORS = new Set<CircleColorToken>([
+  'terracotta',
+  'amber',
+  'sage',
+  'plum'
+]);
+
+function normalizeCircleColor(raw: string | null | undefined): CircleColorToken {
+  return VALID_COLORS.has(raw as CircleColorToken)
+    ? (raw as CircleColorToken)
+    : 'amber';
+}
+
+export interface InteractionQueryOptions {
+  q?: string;
+  personId?: string;
+  circleId?: string;
+  kind?: InteractionKind;
+  followUpStatus?: 'all' | 'open' | 'done';
+  limit?: number;
+  offset?: number;
+}
+
+interface JoinedInteractionRow extends InteractionRow {
+  person_name: string | null;
+  circle_name: string | null;
+  circle_color: string | null;
+}
+
+export function buildFollowUpThreads(
+  db: Database.Database,
+  includeDone = false
+): FollowUpThreadItem[] {
+  const whereClauses = ["p.archived = 0", "TRIM(i.follow_up) <> ''"];
+  if (!includeDone) {
+    whereClauses.push('i.follow_up_done = 0');
+  }
+
+  const rows = db
+    .prepare(
+      `
+      SELECT
+        i.*,
+        p.name AS person_name,
+        c.name AS circle_name,
+        c.color_token AS circle_color
+      FROM interactions i
+      INNER JOIN people p ON p.id = i.person_id
+      LEFT JOIN circles c ON c.id = p.circle_id
+      WHERE ${whereClauses.join(' AND ')}
+      ORDER BY i.occurred_at DESC, i.created_at DESC
+    `
+    )
+    .all() as JoinedInteractionRow[];
+
+  return rows.map((row) => {
+    const inter = mapInteractionRow(row);
+    return {
+      interactionId: inter.id,
+      personId: inter.personId,
+      personName: row.person_name ?? 'Unknown',
+      circleName: row.circle_name ?? 'Circle',
+      circleColor: normalizeCircleColor(row.circle_color),
+      occurredAt: inter.occurredAt,
+      kind: inter.kind,
+      location: inter.location,
+      summary: inter.summary,
+      followUp: inter.followUp,
+      followUpDone: inter.followUpDone
+    };
+  });
+}
+
+export function queryInteractions(
+  db: Database.Database,
+  options: InteractionQueryOptions = {}
+): InteractionsPageResponse {
+  const limitRaw = options.limit ?? 25;
+  const limit = Number.isFinite(limitRaw)
+    ? Math.max(1, Math.min(200, Math.round(limitRaw)))
+    : 25;
+  const offsetRaw = options.offset ?? 0;
+  const offset = Number.isFinite(offsetRaw)
+    ? Math.max(0, Math.round(offsetRaw))
+    : 0;
+
+  const whereClauses: string[] = [];
+  const params: Array<string | number> = [];
+
+  const q = options.q?.trim();
+  if (q) {
+    const escaped = q.toLowerCase().replace(/[\\%_]/g, '\\$&');
+    const likePattern = `%${escaped}%`;
+    whereClauses.push(
+      `(LOWER(i.summary) LIKE ? ESCAPE '\\' OR LOWER(i.location) LIKE ? ESCAPE '\\' OR LOWER(i.follow_up) LIKE ? ESCAPE '\\' OR LOWER(p.name) LIKE ? ESCAPE '\\' OR LOWER(p.nickname) LIKE ? ESCAPE '\\')`
+    );
+    params.push(likePattern, likePattern, likePattern, likePattern, likePattern);
+  }
+
+  if (options.personId?.trim()) {
+    whereClauses.push('i.person_id = ?');
+    params.push(options.personId.trim());
+  }
+
+  if (options.circleId?.trim()) {
+    whereClauses.push('p.circle_id = ?');
+    params.push(options.circleId.trim());
+  }
+
+  if (options.kind) {
+    whereClauses.push('i.kind = ?');
+    params.push(options.kind);
+  }
+
+  if (options.followUpStatus === 'open') {
+    whereClauses.push("TRIM(i.follow_up) <> '' AND i.follow_up_done = 0");
+  } else if (options.followUpStatus === 'done') {
+    whereClauses.push("TRIM(i.follow_up) <> '' AND i.follow_up_done = 1");
+  }
+
+  const whereSql =
+    whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '';
+  const fromSql = `
+    FROM interactions i
+    INNER JOIN people p ON p.id = i.person_id
+    LEFT JOIN circles c ON c.id = p.circle_id
+    ${whereSql}
+  `;
+
+  const totalRow = db
+    .prepare(`SELECT COUNT(*) AS count ${fromSql}`)
+    .get(...params) as { count: number };
+  const total = totalRow.count;
+
+  const rows = db
+    .prepare(
+      `
+      SELECT
+        i.*,
+        p.name AS person_name,
+        c.name AS circle_name,
+        c.color_token AS circle_color
+      ${fromSql}
+      ORDER BY i.occurred_at DESC, i.created_at DESC
+      LIMIT ? OFFSET ?
+    `
+    )
+    .all(...params, limit, offset) as JoinedInteractionRow[];
+
+  const interactions: RecentInteractionItem[] = rows.map((row) => ({
+    ...mapInteractionRow(row),
+    personName: row.person_name ?? 'Unknown',
+    circleName: row.circle_name ?? 'Circle',
+    circleColor: normalizeCircleColor(row.circle_color)
+  }));
+
+  return {
+    interactions,
+    total,
+    limit,
+    offset,
+    hasMore: offset + interactions.length < total
+  };
+}
+
 export function buildRecentInteractions(
   db: Database.Database,
   limit = 40
 ): RecentInteractionItem[] {
-  const circles = listCircles(db);
-  const circleMap = new Map(circles.map((c) => [c.id, c]));
-  const people = listPeopleRecords(db, true);
-  const peopleMap = new Map(people.map((p) => [p.id, p]));
-
-  const rows = db
-    .prepare(
-      'SELECT * FROM interactions ORDER BY occurred_at DESC, created_at DESC LIMIT ?'
-    )
-    .all(limit) as InteractionRow[];
-
-  return rows.map((row) => {
-    const inter = mapInteractionRow(row);
-    const person = peopleMap.get(inter.personId);
-    const circle = person ? circleMap.get(person.circleId) : undefined;
-    return {
-      ...inter,
-      personName: person?.name ?? 'Unknown',
-      circleName: circle?.name ?? 'Circle',
-      circleColor: circle?.colorToken ?? 'amber'
-    };
-  });
+  return queryInteractions(db, { limit, offset: 0 }).interactions;
 }
 
 export function buildWorkspaceStats(
@@ -233,6 +386,11 @@ export function buildWorkspaceStats(
       count: number;
     }
   ).count;
+  const archivedPeopleCount = (
+    db.prepare('SELECT COUNT(*) AS count FROM people WHERE archived = 1').get() as {
+      count: number;
+    }
+  ).count;
   const interactionCount = (
     db.prepare('SELECT COUNT(*) AS count FROM interactions').get() as {
       count: number;
@@ -242,6 +400,13 @@ export function buildWorkspaceStats(
     db.prepare('SELECT COUNT(*) AS count FROM life_dates').get() as {
       count: number;
     }
+  ).count;
+  const openFollowUpCount = (
+    db
+      .prepare(
+        "SELECT COUNT(*) AS count FROM interactions i INNER JOIN people p ON p.id = i.person_id WHERE p.archived = 0 AND TRIM(i.follow_up) <> '' AND i.follow_up_done = 0"
+      )
+      .get() as { count: number }
   ).count;
 
   let dbSizeBytes = 0;
@@ -265,8 +430,10 @@ export function buildWorkspaceStats(
     dbSizeBytes,
     circleCount,
     peopleCount,
+    archivedPeopleCount,
     interactionCount,
     lifeDateCount,
+    openFollowUpCount,
     sampleDataEnabled: sampleMeta === 'true' || sampleCount > 0
   };
 }
@@ -280,6 +447,7 @@ export function buildBootstrapResponse(
   const people = buildEnrichedPeople(db, referenceDateStr, false);
   const ritual = buildWeeklyRitual(people, referenceDateStr, 3);
   const recentInteractions = buildRecentInteractions(db, 40);
+  const openFollowUps = buildFollowUpThreads(db, false);
   const stats = buildWorkspaceStats(db, dbPath);
 
   return {
@@ -288,6 +456,7 @@ export function buildBootstrapResponse(
     people,
     ritual,
     recentInteractions,
+    openFollowUps,
     stats
   };
 }

@@ -60,6 +60,7 @@ CREATE TABLE IF NOT EXISTS interactions (
   location TEXT NOT NULL DEFAULT '',
   summary TEXT NOT NULL,
   follow_up TEXT NOT NULL DEFAULT '',
+  follow_up_done INTEGER NOT NULL DEFAULT 0,
   raw_input TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL
 );
@@ -125,6 +126,19 @@ export const DEFAULT_CIRCLES: Array<Omit<Circle, 'createdAt'>> = [
 
 export function applySchema(db: Database.Database): void {
   db.exec(SCHEMA_SQL);
+
+  // Idempotent migration for pre-existing v0.1 databases lacking follow_up_done
+  const interactionCols = db
+    .prepare('PRAGMA table_info(interactions)')
+    .all() as Array<{ name: string }>;
+  if (!interactionCols.some((c) => c.name === 'follow_up_done')) {
+    db.exec(
+      'ALTER TABLE interactions ADD COLUMN follow_up_done INTEGER NOT NULL DEFAULT 0'
+    );
+  }
+  db.exec(
+    'CREATE INDEX IF NOT EXISTS idx_interactions_followup ON interactions (follow_up_done, occurred_at DESC)'
+  );
 }
 
 export function ensureDefaultCircles(db: Database.Database): void {
@@ -211,6 +225,7 @@ export interface InteractionRow {
   location: string;
   summary: string;
   follow_up: string;
+  follow_up_done?: number;
   raw_input: string;
   created_at: string;
 }
@@ -313,6 +328,7 @@ export function mapInteractionRow(row: InteractionRow): Interaction {
     location: row.location,
     summary: row.summary,
     followUp: row.follow_up,
+    followUpDone: row.follow_up_done === 1,
     rawInput: row.raw_input,
     createdAt: row.created_at
   };
