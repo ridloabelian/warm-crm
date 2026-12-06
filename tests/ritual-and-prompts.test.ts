@@ -71,7 +71,8 @@ function makeEnriched(
       rationale: '',
       starters: []
     },
-    interactionCount: 1
+    interactionCount: 1,
+    openFollowUpCount: 0
   };
 }
 
@@ -143,6 +144,7 @@ describe('interaction context formatting & low-pressure IRL prompts', () => {
         location: 'Heart Roasters',
         summary: 'Talked about ceramics',
         followUp: "Ask how her dad's physical therapy is going",
+        followUpDone: false,
         rawInput: '',
         createdAt: '2026-10-12'
       },
@@ -164,5 +166,35 @@ describe('interaction context formatting & low-pressure IRL prompts', () => {
     expect(prompt.rationale).toContain('Division');
     expect(prompt.starters.length).toBeGreaterThanOrEqual(2);
     expect(prompt.starters.join(' ')).toContain('Maya');
+  });
+
+  it('excludes completed follow-ups from meetup starters', () => {
+    const prompt = generateMeetupPrompt(
+      {
+        name: 'Maya Lin',
+        city: 'Portland',
+        neighborhood: 'Division',
+        sharedInterests: ['pottery'],
+        preferredVibe: ''
+      },
+      { slug: 'inner-5', name: 'Inner 5' },
+      {
+        id: 'i1',
+        personId: 'p1',
+        occurredAt: '2026-10-12',
+        kind: 'coffee',
+        location: 'Heart Roasters',
+        summary: 'Talked about ceramics',
+        followUp: 'Send kiln studio link',
+        followUpDone: true,
+        rawInput: '',
+        createdAt: '2026-10-12'
+      },
+      null
+    );
+
+    expect(prompt.starters.join(' ').toLowerCase()).not.toContain(
+      'kiln studio link'
+    );
   });
 });

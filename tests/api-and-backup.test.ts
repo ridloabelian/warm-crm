@@ -284,4 +284,545 @@ describe('API integration & full backup roundtrips', () => {
       env2.db.close();
     }
   });
+
+  it('supports full circle CRUD with safe member reassignment and collision guards', async () => {
+    const { db, app } = createTestEnv(false);
+    try {
+      const c1Res = await app.request('/api/circles', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: 'Neighbors',
+          cadenceDays: 20,
+          targetSize: 10,
+          description: 'Folks on the block',
+          colorToken: 'sage'
+        })
+      });
+      expect(c1Res.status).toBe(201);
+      const { circle: c1 } = (await c1Res.json()) as {
+        circle: { id: string; name: string; slug: string; cadenceDays: number };
+      };
+      expect(c1.name).toBe('Neighbors');
+      expect(c1.cadenceDays).toBe(20);
+
+      // Duplicate name must generate unique id/slug cleanly
+      const c2Res = await app.request('/api/circles', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: 'Neighbors',
+          cadenceDays: 45,
+          targetSize: 8,
+          colorToken: 'plum'
+        })
+      });
+      expect(c2Res.status).toBe(201);
+      const { circle: c2 } = (await c2Res.json()) as {
+        circle: { id: string; slug: string };
+      };
+      expect(c2.id).not.toBe(c1.id);
+      expect(c2.slug).not.toBe(c1.slug);
+
+      // Update circle fields
+      const patchRes = await app.request(`/api/circles/${c1.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: 'Block Crew',
+          cadenceDays: 12,
+          targetSize: 6,
+          description: 'Updated block note',
+          colorToken: 'terracotta'
+        })
+      });
+      expect(patchRes.status).toBe(200);
+      const patched = (await patchRes.json()) as {
+        circle: { name: string; cadenceDays: number; targetSize: number; colorToken: string };
+      };
+      expect(patched.circle.name).toBe('Block Crew');
+      expect(patched.circle.cadenceDays).toBe(12);
+      expect(patched.circle.targetSize).toBe(6);
+      expect(patched.circle.colorToken).toBe('terracotta');
+
+      // Add an active person and an archived person to c1
+      const activeP = await app.request('/api/people', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: 'Rina', circleId: c1.id })
+      });
+      expect(activeP.status).toBe(201);
+      const archivedP = await app.request('/api/people', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: 'Budi', circleId: c1.id })
+      });
+      const archivedData = (await archivedP.json()) as {
+        person: { id: string };
+      };
+      await app.request(`/api/people/${archivedData.person.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ archived: true })
+      });
+
+      // Deleting without reassignment fails with 400
+      const failDel = await app.request(`/api/circles/${c1.id}`, {
+        method: 'DELETE'
+      });
+      expect(failDel.status).toBe(400);
+
+      // Deleting with reassignment moves both active and archived people
+      const okDel = await app.request(
+        `/api/circles/${c1.id}?reassignTo=circle-close-15`,
+        { method: 'DELETE' }
+      );
+      expect(okDel.status).toBe(200);
+      const okDelJson = (await okDel.json()) as {
+        ok: boolean;
+        movedPeopleCount: number;
+      };
+      expect(okDelJson.movedPeopleCount).toBe(2);
+
+      const allPeopleRes = await app.request(
+        '/api/people?includeArchived=true'
+      );
+      const allPeople = (await allPeopleRes.json()) as {
+        people: Array<{ name: string; circleId: string }>;
+      };
+      expect(allPeople.people.every((p) => p.circleId === 'circle-close-15')).toBe(
+        true
+      );
+
+      // Delete down to 1 circle and confirm last remaining circle cannot be deleted
+      const listRes = await app.request('/api/circles');
+      const { circles } = (await listRes.json()) as {
+        circles: Array<{ id: string }>;
+      };
+      for (const c of circles.slice(1)) {
+        const dRes = await app.request(
+          `/api/circles/${c.id}?reassignTo=${circles[0].id}`,
+          { method: 'DELETE' }
+        );
+        expect(dRes.status).toBe(200);
+      }
+      const lastDel = await app.request(`/api/circles/${circles[0].id}`, {
+        method: 'DELETE'
+      });
+      expect(lastDel.status).toBe(400);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('edits interactions, manages follow-up completion, and updates life dates', async () => {
+    const { db, app } = createTestEnv(true);
+    try {
+      const bootBefore = (await (
+        await app.request('/api/bootstrap?date=2026-11-24')
+      ).json()) as {
+        openFollowUps: Array<{ interactionId: string; personId: string }>;
+        stats: { openFollowUpCount: number };
+      };
+      expect(bootBefore.openFollowUps.length).toBeGreaterThan(0);
+      expect(bootBefore.stats.openFollowUpCount).toBe(
+        bootBefore.openFollowUps.length
+      );
+
+      const targetId = 'sample-int-maya-1';
+      const patchDone = await app.request(`/api/interactions/${targetId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          summary: 'Updated coffee chat about kiln glazing',
+          location: 'Coava Coffee',
+          occurredAt: '2026-11-01',
+          kind: 'meetup',
+          followUpDone: true,
+          referenceDate: '2026-11-24'
+        })
+      });
+      expect(patchDone.status).toBe(200);
+      const patched = (await patchDone.json()) as {
+        interaction: {
+          summary: string;
+          location: string;
+          occurredAt: string;
+          kind: string;
+          followUpDone: boolean;
+        };
+      };
+      expect(patched.interaction.summary).toBe(
+        'Updated coffee chat about kiln glazing'
+      );
+      expect(patched.interaction.location).toBe('Coava Coffee');
+      expect(patched.interaction.occurredAt).toBe('2026-11-01');
+      expect(patched.interaction.kind).toBe('meetup');
+      expect(patched.interaction.followUpDone).toBe(true);
+
+      const openFuRes = await app.request('/api/follow-ups');
+      const openFu = (await openFuRes.json()) as {
+        followUps: Array<{ interactionId: string }>;
+      };
+      expect(openFu.followUps.map((f) => f.interactionId)).not.toContain(
+        targetId
+      );
+
+      const allFuRes = await app.request('/api/follow-ups?includeDone=true');
+      const allFu = (await allFuRes.json()) as {
+        followUps: Array<{ interactionId: string; followUpDone: boolean }>;
+      };
+      const found = allFu.followUps.find((f) => f.interactionId === targetId);
+      expect(found?.followUpDone).toBe(true);
+
+      // Clearing followUp text must force followUpDone back to false
+      const clearFu = await app.request(`/api/interactions/${targetId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ followUp: '' })
+      });
+      const cleared = (await clearFu.json()) as {
+        interaction: { followUp: string; followUpDone: boolean };
+      };
+      expect(cleared.interaction.followUp).toBe('');
+      expect(cleared.interaction.followUpDone).toBe(false);
+
+      // Edit a life date, including Feb 29 annual birthday preservation
+      const ldPatch = await app.request('/api/life-dates/sample-ld-maya-bday', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          label: 'Leap Birthday',
+          dateMonth: 2,
+          dateDay: 29,
+          dateYear: null,
+          recurringAnnual: true,
+          note: 'Bring matcha cake',
+          referenceDate: '2026-11-24'
+        })
+      });
+      expect(ldPatch.status).toBe(200);
+      const ldJson = (await ldPatch.json()) as {
+        lifeDate: {
+          label: string;
+          dateMonth: number;
+          dateDay: number;
+          note: string;
+        };
+      };
+      expect(ldJson.lifeDate.label).toBe('Leap Birthday');
+      expect(ldJson.lifeDate.dateMonth).toBe(2);
+      expect(ldJson.lifeDate.dateDay).toBe(29);
+      expect(ldJson.lifeDate.note).toBe('Bring matcha cake');
+    } finally {
+      db.close();
+    }
+  });
+
+  it('archives and restores contacts cleanly across ritual, follow-ups, and stats', async () => {
+    const { db, app } = createTestEnv(true);
+    try {
+      const archiveRes = await app.request('/api/people/sample-maya-lin', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          archived: true,
+          referenceDate: '2026-11-24'
+        })
+      });
+      expect(archiveRes.status).toBe(200);
+
+      const bootRes = await app.request('/api/bootstrap?date=2026-11-24');
+      const boot = (await bootRes.json()) as {
+        people: Array<{ id: string }>;
+        ritual: { items: Array<{ id: string }> };
+        openFollowUps: Array<{ personId: string }>;
+        stats: { peopleCount: number; archivedPeopleCount: number };
+      };
+      expect(boot.people.map((p) => p.id)).not.toContain('sample-maya-lin');
+      expect(boot.ritual.items.map((p) => p.id)).not.toContain(
+        'sample-maya-lin'
+      );
+      expect(boot.openFollowUps.map((f) => f.personId)).not.toContain(
+        'sample-maya-lin'
+      );
+      expect(boot.stats.peopleCount).toBe(8);
+      expect(boot.stats.archivedPeopleCount).toBe(1);
+
+      const incRes = await app.request(
+        '/api/people?includeArchived=true&date=2026-11-24'
+      );
+      const inc = (await incRes.json()) as {
+        people: Array<{ id: string; archived: boolean }>;
+      };
+      expect(
+        inc.people.find((p) => p.id === 'sample-maya-lin')?.archived
+      ).toBe(true);
+
+      // Restore
+      await app.request('/api/people/sample-maya-lin', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          archived: false,
+          referenceDate: '2026-11-24'
+        })
+      });
+      const bootAfter = (await (
+        await app.request('/api/bootstrap?date=2026-11-24')
+      ).json()) as {
+        stats: { peopleCount: number; archivedPeopleCount: number };
+      };
+      expect(bootAfter.stats.peopleCount).toBe(9);
+      expect(bootAfter.stats.archivedPeopleCount).toBe(0);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('supports moments search, multi-filter querying, and pagination', async () => {
+    const { db, app } = createTestEnv(true);
+    try {
+      // Mark one follow-up done so we have both open & done states
+      await app.request('/api/interactions/sample-int-maya-1', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ followUpDone: true })
+      });
+
+      // Page 1 & Page 2
+      const p1 = (await (
+        await app.request('/api/interactions?limit=4&offset=0')
+      ).json()) as {
+        interactions: Array<{ id: string }>;
+        total: number;
+        hasMore: boolean;
+      };
+      const p2 = (await (
+        await app.request('/api/interactions?limit=4&offset=4')
+      ).json()) as {
+        interactions: Array<{ id: string }>;
+        total: number;
+        hasMore: boolean;
+      };
+      expect(p1.total).toBe(10);
+      expect(p1.interactions).toHaveLength(4);
+      expect(p1.hasMore).toBe(true);
+      expect(p2.interactions).toHaveLength(4);
+      expect(p2.hasMore).toBe(true);
+      const ids1 = new Set(p1.interactions.map((i) => i.id));
+      expect(p2.interactions.every((i) => !ids1.has(i.id))).toBe(true);
+
+      // Search query q
+      const qRes = (await (
+        await app.request('/api/interactions?q=risograph')
+      ).json()) as {
+        interactions: Array<{ personId: string }>;
+        total: number;
+      };
+      expect(qRes.total).toBe(1);
+      expect(qRes.interactions[0].personId).toBe('sample-claire-moreau');
+
+      // Filter by circleId + kind
+      const ckRes = (await (
+        await app.request(
+          '/api/interactions?circleId=circle-inner-5&kind=walk'
+        )
+      ).json()) as {
+        interactions: Array<{ id: string }>;
+        total: number;
+      };
+      expect(ckRes.total).toBe(2);
+
+      // Filter by followUp=done vs followUp=open
+      const doneRes = (await (
+        await app.request('/api/interactions?followUp=done')
+      ).json()) as {
+        interactions: Array<{ id: string; followUpDone: boolean }>;
+      };
+      expect(doneRes.interactions.map((i) => i.id)).toEqual([
+        'sample-int-maya-1'
+      ]);
+
+      const openRes = (await (
+        await app.request('/api/interactions?followUp=open')
+      ).json()) as {
+        interactions: Array<{ id: string; followUpDone: boolean }>;
+      };
+      expect(openRes.interactions.every((i) => !i.followUpDone)).toBe(true);
+      expect(openRes.interactions.map((i) => i.id)).not.toContain(
+        'sample-int-maya-1'
+      );
+    } finally {
+      db.close();
+    }
+  });
+
+  it('roundtrips followUpDone across JSON/CSV/SQLite and migrates v0.1 databases', async () => {
+    const env1 = createTestEnv(true);
+    const envJson = createTestEnv(false);
+    const envCsv = createTestEnv(false);
+    const envSql = createTestEnv(false);
+
+    try {
+      await env1.app.request('/api/interactions/sample-int-maya-1', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ followUpDone: true })
+      });
+
+      // JSON roundtrip
+      const jsonBackup = await (
+        await env1.app.request('/api/backup/json')
+      ).json();
+      await envJson.app.request('/api/backup/json', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ backup: jsonBackup, mode: 'replace' })
+      });
+      const jsonCheck = (await (
+        await envJson.app.request('/api/interactions?followUp=done')
+      ).json()) as { interactions: Array<{ id: string }> };
+      expect(jsonCheck.interactions.map((i) => i.id)).toEqual([
+        'sample-int-maya-1'
+      ]);
+
+      // CSV roundtrip
+      const csvText = await (await env1.app.request('/api/backup/csv')).text();
+      await envCsv.app.request('/api/backup/csv', {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/csv; charset=utf-8' },
+        body: csvText
+      });
+      const csvCheck = (await (
+        await envCsv.app.request('/api/interactions?followUp=done')
+      ).json()) as { interactions: Array<{ id: string }> };
+      expect(csvCheck.interactions.map((i) => i.id)).toEqual([
+        'sample-int-maya-1'
+      ]);
+
+      // SQLite roundtrip
+      const sqlBytes = new Uint8Array(
+        await (await env1.app.request('/api/backup/sqlite')).arrayBuffer()
+      );
+      await envSql.app.request('/api/backup/sqlite', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/octet-stream' },
+        body: sqlBytes
+      });
+      const sqlCheck = (await (
+        await envSql.app.request('/api/interactions?followUp=done')
+      ).json()) as { interactions: Array<{ id: string }> };
+      expect(sqlCheck.interactions.map((i) => i.id)).toEqual([
+        'sample-int-maya-1'
+      ]);
+
+      // v0.1 SQLite schema migration + legacy v0.1 SQLite backup import
+      const legacyDir = fs.mkdtempSync(
+        path.join(os.tmpdir(), 'warm-crm-v1-legacy-')
+      );
+      tempDirs.push(legacyDir);
+      const legacyDbPath = path.join(legacyDir, 'v1.sqlite');
+      const legacyRaw = new Database(legacyDbPath);
+      legacyRaw.exec(`
+        CREATE TABLE circles (
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          slug TEXT NOT NULL UNIQUE,
+          cadence_days INTEGER NOT NULL,
+          target_size INTEGER NOT NULL,
+          description TEXT NOT NULL DEFAULT '',
+          color_token TEXT NOT NULL DEFAULT 'amber',
+          sort_order INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL
+        );
+        CREATE TABLE people (
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          nickname TEXT NOT NULL DEFAULT '',
+          circle_id TEXT NOT NULL,
+          custom_cadence_days INTEGER,
+          city TEXT NOT NULL DEFAULT '',
+          neighborhood TEXT NOT NULL DEFAULT '',
+          how_we_met TEXT NOT NULL DEFAULT '',
+          shared_interests TEXT NOT NULL DEFAULT '[]',
+          preferred_vibe TEXT NOT NULL DEFAULT '',
+          pinned_context TEXT NOT NULL DEFAULT '',
+          snoozed_until TEXT,
+          archived INTEGER NOT NULL DEFAULT 0,
+          is_sample INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        CREATE TABLE life_dates (
+          id TEXT PRIMARY KEY,
+          person_id TEXT NOT NULL,
+          label TEXT NOT NULL,
+          date_month INTEGER NOT NULL,
+          date_day INTEGER NOT NULL,
+          date_year INTEGER,
+          recurring_annual INTEGER NOT NULL DEFAULT 1,
+          note TEXT NOT NULL DEFAULT ''
+        );
+        CREATE TABLE interactions (
+          id TEXT PRIMARY KEY,
+          person_id TEXT NOT NULL,
+          occurred_at TEXT NOT NULL,
+          kind TEXT NOT NULL DEFAULT 'note',
+          location TEXT NOT NULL DEFAULT '',
+          summary TEXT NOT NULL,
+          follow_up TEXT NOT NULL DEFAULT '',
+          raw_input TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL
+        );
+        INSERT INTO circles VALUES ('c1', 'Inner 5', 'inner-5', 14, 5, '', 'terracotta', 1, '2026-01-01');
+        INSERT INTO people VALUES ('p1', 'Maya Lin', '', 'c1', NULL, 'Portland', '', '', '[]', '', '', NULL, 0, 0, '2026-01-01', '2026-01-01');
+        INSERT INTO interactions VALUES ('i1', 'p1', '2026-11-01', 'coffee', 'Heart', 'Had oat cortado', 'Send ceramic mug link', '', '2026-11-01');
+      `);
+      legacyRaw.close();
+
+      // Test importing v0.1 sqlite file into a v0.2 app
+      const legacyBytes = fs.readFileSync(legacyDbPath);
+      const envLegacyImport = createTestEnv(false);
+      try {
+        const impRes = await envLegacyImport.app.request('/api/backup/sqlite', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/octet-stream' },
+          body: new Uint8Array(legacyBytes)
+        });
+        expect(impRes.status).toBe(200);
+        const importedDetail = (await (
+          await envLegacyImport.app.request('/api/people/p1')
+        ).json()) as {
+          interactions: Array<{ id: string; followUpDone: boolean }>;
+        };
+        expect(importedDetail.interactions[0].followUpDone).toBe(false);
+      } finally {
+        envLegacyImport.db.close();
+      }
+
+      // Test opening v0.1 DB file directly via openDatabase() triggers idempotent migration
+      const migratedDb = openDatabase(legacyDbPath);
+      try {
+        const cols = migratedDb
+          .prepare('PRAGMA table_info(interactions)')
+          .all() as Array<{ name: string }>;
+        expect(cols.some((c) => c.name === 'follow_up_done')).toBe(true);
+        const migratedApp = createApp(migratedDb, { dbPath: legacyDbPath });
+        const detail = (await (
+          await migratedApp.request('/api/people/p1')
+        ).json()) as {
+          interactions: Array<{ id: string; followUpDone: boolean }>;
+        };
+        expect(detail.interactions[0].followUpDone).toBe(false);
+      } finally {
+        migratedDb.close();
+      }
+    } finally {
+      env1.db.close();
+      envJson.db.close();
+      envCsv.db.close();
+      envSql.db.close();
+    }
+  });
 });

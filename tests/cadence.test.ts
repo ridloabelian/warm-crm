@@ -50,6 +50,7 @@ function makeInteraction(occurredAt: string): Interaction {
     location: '',
     summary: 'Had dinner',
     followUp: '',
+    followUpDone: false,
     rawInput: '',
     createdAt: occurredAt
   };
