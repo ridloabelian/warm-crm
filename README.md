@@ -46,29 +46,33 @@ On first launch, `npm start` builds the client bundle if needed, creates `./data
 
 ---
 
-## Core MVP Features
+## Core Features
 
-1. **Intentional Circles & Custom Cadence**
+1. **Intentional Circles & Custom Cadence (Full CRUD)**
    - Default Dunbar-inspired circles: **Inner 5** (14d), **Close 15** (30d), **Extended 50** (90d), and **Family** (21d).
-   - Click any circle's cadence to customize its catch-up rhythm, or set a per-person cadence override.
+   - Create custom circles, edit circle names, colors, target sizes, and descriptions, click any circle's cadence to customize its catch-up rhythm, set per-person cadence overrides, or delete a circle with safe member reassignment.
 
-2. **Warm Weekly Ritual ("Who to Reach Out To")**
+2. **Warm Weekly Ritual & Open Follow-Up Threads**
    - Surfaces up to **3 overdue people** sorted by warmth decay and upcoming life dates.
-   - Displays the thread from your last catch-up (e.g., *"Last met for coffee at Heart Roasters Oct 12 — talked about her new pottery studio and dad's surgery"*), upcoming life dates, and a gentle **Snooze 1w** option.
+   - Displays the thread from your last catch-up (e.g., *"Last met for coffee at Heart Roasters Oct 12 — talked about her new pottery studio and dad's surgery"*), upcoming life dates, a gentle **Snooze 1w** option, and an **Open Follow-Up Threads** checklist so promises and check-ins can be marked done without losing the memory.
 
 3. **Low-Pressure IRL Meetup Prompts**
-   - Generates grounded meetup ideas (neighborhood coffee, park walk, weeknight noodles, Sunday walk-and-talk phone call) using shared interests, city/neighborhood, and open follow-up threads.
+   - Generates grounded meetup ideas (neighborhood coffee, park walk, weeknight noodles, Sunday walk-and-talk phone call) using shared interests, city/neighborhood, and active follow-up threads.
    - Includes copyable human reach-out starters — ideas only, never auto-sent.
 
-4. **Keyboard-First Quick Log (`Cmd+K` / `Ctrl+K`)**
+4. **Editable Moments Journal, Life Dates & Gentle Archiving**
+   - Search and paginate across your entire catch-up history by keyword, person, circle, interaction type, or follow-up status (`All`, `Open`, `Done`).
+   - Edit catch-ups and life dates inline inside the Moments view or person profile drawer, and gently archive or restore contacts while keeping their full history intact.
+
+5. **Keyboard-First Quick Log (`Cmd+K` / `Ctrl+K`)**
    - Type naturally in under 10 seconds:
      - `Had dinner with Arif — he's moving apartments next month`
      - `Met Maya at Heart Coffee Oct 12 — talked about her new pottery studio`
      - `Called Auntie Elena yesterday: visiting next month; follow up: bake pandan cake`
    - Automatically matches existing people (or offers 1-click inline creation), extracts activity kind, date, venue, summary, and follow-up thread.
 
-5. **1-Click JSON / CSV / SQLite Backup & Restore**
-   - Export or restore your complete database as `.json`, `.csv` (compatible with Excel/Numbers while preserving full history), or a clean standalone `.sqlite` file generated via SQLite `VACUUM INTO`.
+6. **1-Click JSON / CSV / SQLite Backup & Restore**
+   - Export or restore your complete database as `.json`, `.csv` (compatible with Excel/Numbers while preserving full history), or a clean standalone `.sqlite` file generated via SQLite `VACUUM INTO`. Backward-compatible with v0.1 backups via idempotent schema migration.
 
 ---
 
