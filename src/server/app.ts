@@ -4,6 +4,7 @@ import type Database from 'better-sqlite3';
 import { Hono } from 'hono';
 import {
   addCalendarDays,
+  clampDayToMonth,
   isValidISODate,
   todayLocalISO
 } from '../shared/dates.js';
@@ -16,10 +17,12 @@ import { clearSampleData, seedSampleData } from './db/sampleData.js';
 import {
   type CircleRow,
   type InteractionRow,
+  type LifeDateRow,
   type PersonRow,
   ensureDefaultCircles,
   mapCircleRow,
   mapInteractionRow,
+  mapLifeDateRow,
   mapPersonRow,
   setMeta
 } from './db/schema.js';
@@ -35,10 +38,11 @@ import {
 import {
   buildBootstrapResponse,
   buildEnrichedPeople,
-  buildRecentInteractions,
+  buildFollowUpThreads,
   buildWeeklyRitual,
   listCircles,
-  listPeopleRecords
+  listPeopleRecords,
+  queryInteractions
 } from './domain/enrich.js';
 
 export interface CreateAppOptions {
@@ -142,7 +146,7 @@ export function createApp(
     return c.json({
       ok: true,
       app: 'warm-crm',
-      version: '0.1.0',
+      version: '0.2.0',
       offlineOnly: true
     });
   });
@@ -174,10 +178,23 @@ export function createApp(
       return c.json({ error: 'Circle name is required.' }, 400);
     }
     const name = String(body.name).trim();
-    const id = `circle-${slugify(name) || crypto.randomUUID()}`;
-    const baseSlug = slugify(name) || id;
-    const cadenceDays = Math.max(1, Math.round(Number(body.cadenceDays) || 30));
-    const targetSize = Math.max(1, Math.round(Number(body.targetSize) || 15));
+    const baseSlug = slugify(name);
+    const baseId = `circle-${baseSlug || crypto.randomUUID()}`;
+    const existingId = db
+      .prepare('SELECT id FROM circles WHERE id = ?')
+      .get(baseId);
+    const id = existingId
+      ? `${baseId}-${crypto.randomUUID().slice(0, 6)}`
+      : baseId;
+
+    const cadenceDays = Math.min(
+      365,
+      Math.max(1, Math.round(Number(body.cadenceDays) || 30))
+    );
+    const targetSize = Math.min(
+      500,
+      Math.max(1, Math.round(Number(body.targetSize) || 15))
+    );
     const colorToken: CircleColorToken = VALID_COLORS.has(body.colorToken)
       ? body.colorToken
       : 'amber';
@@ -187,10 +204,13 @@ export function createApp(
       }
     ).m;
 
+    const slugSeed = baseSlug || id;
     const existingSlug = db
       .prepare('SELECT id FROM circles WHERE slug = ?')
-      .get(baseSlug);
-    const slug = existingSlug ? `${baseSlug}-${Date.now().toString(36)}` : baseSlug;
+      .get(slugSeed);
+    const slug = existingSlug
+      ? `${slugSeed}-${crypto.randomUUID().slice(0, 6)}`
+      : slugSeed;
 
     db.prepare(`
       INSERT INTO circles (id, name, slug, cadence_days, target_size, description, color_token, sort_order, created_at)
@@ -229,11 +249,17 @@ export function createApp(
       body.name !== undefined ? String(body.name).trim() || existing.name : existing.name;
     const cadenceDays =
       body.cadenceDays !== undefined
-        ? Math.max(1, Math.round(Number(body.cadenceDays) || existing.cadence_days))
+        ? Math.min(
+            365,
+            Math.max(1, Math.round(Number(body.cadenceDays) || existing.cadence_days))
+          )
         : existing.cadence_days;
     const targetSize =
       body.targetSize !== undefined
-        ? Math.max(1, Math.round(Number(body.targetSize) || existing.target_size))
+        ? Math.min(
+            500,
+            Math.max(1, Math.round(Number(body.targetSize) || existing.target_size))
+          )
         : existing.target_size;
     const description =
       body.description !== undefined
@@ -242,17 +268,83 @@ export function createApp(
     const colorToken: CircleColorToken = VALID_COLORS.has(body.colorToken)
       ? body.colorToken
       : (existing.color_token as CircleColorToken);
+    const sortOrder =
+      body.sortOrder !== undefined && Number.isFinite(Number(body.sortOrder))
+        ? Math.round(Number(body.sortOrder))
+        : existing.sort_order;
 
     db.prepare(`
       UPDATE circles
-      SET name = ?, cadence_days = ?, target_size = ?, description = ?, color_token = ?
+      SET name = ?, cadence_days = ?, target_size = ?, description = ?, color_token = ?, sort_order = ?
       WHERE id = ?
-    `).run(name, cadenceDays, targetSize, description, colorToken, id);
+    `).run(name, cadenceDays, targetSize, description, colorToken, sortOrder, id);
 
     const updated = db
       .prepare('SELECT * FROM circles WHERE id = ?')
       .get(id) as CircleRow;
     return c.json({ circle: mapCircleRow(updated) });
+  });
+
+  app.delete('/api/circles/:id', async (c) => {
+    const id = c.req.param('id');
+    const existing = db
+      .prepare('SELECT id FROM circles WHERE id = ?')
+      .get(id) as { id: string } | undefined;
+    if (!existing) {
+      return c.json({ error: 'Circle not found.' }, 404);
+    }
+
+    const totalCircles = (
+      db.prepare('SELECT COUNT(*) AS count FROM circles').get() as {
+        count: number;
+      }
+    ).count;
+    if (totalCircles <= 1) {
+      return c.json({ error: 'You must keep at least one circle.' }, 400);
+    }
+
+    const body = await c.req.json().catch(() => null);
+    const reassignToCircleId = String(
+      c.req.query('reassignTo') ?? body?.reassignToCircleId ?? ''
+    ).trim();
+
+    const memberCount = (
+      db
+        .prepare('SELECT COUNT(*) AS count FROM people WHERE circle_id = ?')
+        .get(id) as { count: number }
+    ).count;
+
+    if (memberCount > 0) {
+      if (!reassignToCircleId || reassignToCircleId === id) {
+        return c.json(
+          {
+            error:
+              'Choose another circle to move existing people into before deleting this circle.',
+            memberCount
+          },
+          400
+        );
+      }
+
+      const targetCircle = db
+        .prepare('SELECT id FROM circles WHERE id = ?')
+        .get(reassignToCircleId) as { id: string } | undefined;
+      if (!targetCircle) {
+        return c.json({ error: 'Target circle not found.' }, 400);
+      }
+
+      const tx = db.transaction(() => {
+        db.prepare(
+          'UPDATE people SET circle_id = ?, updated_at = ? WHERE circle_id = ?'
+        ).run(reassignToCircleId, todayLocalISO(), id);
+        db.prepare('DELETE FROM circles WHERE id = ?').run(id);
+      });
+      tx();
+    } else {
+      db.prepare('DELETE FROM circles WHERE id = ?').run(id);
+    }
+
+    return c.json({ ok: true, movedPeopleCount: memberCount });
   });
 
   // People
@@ -547,6 +639,80 @@ export function createApp(
     return c.json({ person }, 201);
   });
 
+  app.patch('/api/life-dates/:id', async (c) => {
+    const id = c.req.param('id');
+    const existing = db
+      .prepare('SELECT * FROM life_dates WHERE id = ?')
+      .get(id) as LifeDateRow | undefined;
+    if (!existing) {
+      return c.json({ error: 'Life date not found.' }, 404);
+    }
+
+    const body = await c.req.json().catch(() => null);
+    if (!body || typeof body !== 'object') {
+      return c.json({ error: 'Invalid JSON body.' }, 400);
+    }
+
+    let label = existing.label;
+    if (body.label !== undefined) {
+      const trimmedLabel = String(body.label).trim();
+      if (!trimmedLabel) {
+        return c.json({ error: 'Life date label cannot be empty.' }, 400);
+      }
+      label = trimmedLabel;
+    }
+
+    const dateMonth =
+      body.dateMonth !== undefined
+        ? Math.min(
+            12,
+            Math.max(1, Math.round(Number(body.dateMonth) || existing.date_month))
+          )
+        : existing.date_month;
+
+    let dateYear = existing.date_year;
+    if (body.dateYear !== undefined) {
+      if (body.dateYear === null || body.dateYear === '') {
+        dateYear = null;
+      } else {
+        const parsedYear = Math.round(Number(body.dateYear));
+        dateYear = Number.isFinite(parsedYear) ? parsedYear : existing.date_year;
+      }
+    }
+
+    const rawDay =
+      body.dateDay !== undefined
+        ? Math.round(Number(body.dateDay) || existing.date_day)
+        : existing.date_day;
+    const dateDay = clampDayToMonth(dateYear ?? 2024, dateMonth, rawDay);
+
+    const recurringAnnual =
+      body.recurringAnnual !== undefined
+        ? body.recurringAnnual
+          ? 1
+          : 0
+        : existing.recurring_annual;
+
+    const note =
+      body.note !== undefined ? String(body.note).trim() : existing.note;
+
+    db.prepare(`
+      UPDATE life_dates
+      SET label = ?, date_month = ?, date_day = ?, date_year = ?, recurring_annual = ?, note = ?
+      WHERE id = ?
+    `).run(label, dateMonth, dateDay, dateYear, recurringAnnual, note, id);
+
+    const updatedRow = db
+      .prepare('SELECT * FROM life_dates WHERE id = ?')
+      .get(id) as LifeDateRow;
+    const refDate = resolveRefDate(body.referenceDate);
+    const person = buildEnrichedPeople(db, refDate, true).find(
+      (p) => p.id === existing.person_id
+    );
+
+    return c.json({ lifeDate: mapLifeDateRow(updatedRow), person });
+  });
+
   app.delete('/api/life-dates/:id', (c) => {
     const id = c.req.param('id');
     const res = db.prepare('DELETE FROM life_dates WHERE id = ?').run(id);
@@ -556,27 +722,49 @@ export function createApp(
     return c.json({ ok: true });
   });
 
+  // Follow-up threads
+  app.get('/api/follow-ups', (c) => {
+    const includeDone = c.req.query('includeDone') === 'true';
+    return c.json({ followUps: buildFollowUpThreads(db, includeDone) });
+  });
+
   // Interactions
   app.get('/api/interactions', (c) => {
+    const q = c.req.query('q');
     const personId = c.req.query('personId');
+    const circleId = c.req.query('circleId');
+    const rawKind = c.req.query('kind');
+    const kind =
+      rawKind && VALID_KINDS.has(rawKind as InteractionKind)
+        ? (rawKind as InteractionKind)
+        : undefined;
+    const rawFollowUp = c.req.query('followUp');
+    const followUpStatus: 'all' | 'open' | 'done' =
+      rawFollowUp === 'open' || rawFollowUp === 'done' ? rawFollowUp : 'all';
+
     const limitParam = Number(c.req.query('limit') ?? 50);
     const limit =
       Number.isFinite(limitParam) && limitParam >= 1
         ? Math.min(200, Math.round(limitParam))
         : 50;
 
-    if (personId) {
-      const rows = (
-        db
-          .prepare(
-            'SELECT * FROM interactions WHERE person_id = ? ORDER BY occurred_at DESC, created_at DESC LIMIT ?'
-          )
-          .all(personId, limit) as InteractionRow[]
-      ).map(mapInteractionRow);
-      return c.json({ interactions: rows });
-    }
+    const offsetParam = Number(c.req.query('offset') ?? 0);
+    const offset =
+      Number.isFinite(offsetParam) && offsetParam >= 0
+        ? Math.round(offsetParam)
+        : 0;
 
-    return c.json({ interactions: buildRecentInteractions(db, limit) });
+    return c.json(
+      queryInteractions(db, {
+        q,
+        personId,
+        circleId,
+        kind,
+        followUpStatus,
+        limit,
+        offset
+      })
+    );
   });
 
   app.post('/api/interactions', async (c) => {
@@ -604,14 +792,16 @@ export function createApp(
     const kind: InteractionKind = VALID_KINDS.has(body.kind)
       ? body.kind
       : 'note';
+    const followUp = String(body.followUp || '').trim();
+    const followUpDone = followUp !== '' && Boolean(body.followUpDone) ? 1 : 0;
 
     const id = `int-${crypto.randomUUID()}`;
     const nowIso = new Date().toISOString();
 
     const tx = db.transaction(() => {
       db.prepare(`
-        INSERT INTO interactions (id, person_id, occurred_at, kind, location, summary, follow_up, raw_input, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO interactions (id, person_id, occurred_at, kind, location, summary, follow_up, follow_up_done, raw_input, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         id,
         String(body.personId),
@@ -619,7 +809,8 @@ export function createApp(
         kind,
         String(body.location || '').trim(),
         summary,
-        String(body.followUp || '').trim(),
+        followUp,
+        followUpDone,
         String(body.rawInput || '').trim(),
         nowIso
       );
@@ -644,6 +835,84 @@ export function createApp(
       },
       201
     );
+  });
+
+  app.patch('/api/interactions/:id', async (c) => {
+    const id = c.req.param('id');
+    const existing = db
+      .prepare('SELECT * FROM interactions WHERE id = ?')
+      .get(id) as InteractionRow | undefined;
+    if (!existing) {
+      return c.json({ error: 'Interaction not found.' }, 404);
+    }
+
+    const body = await c.req.json().catch(() => null);
+    if (!body || typeof body !== 'object') {
+      return c.json({ error: 'Invalid JSON body.' }, 400);
+    }
+
+    let summary = existing.summary;
+    if (body.summary !== undefined) {
+      const trimmedSummary = String(body.summary).trim();
+      if (!trimmedSummary) {
+        return c.json({ error: 'Interaction summary cannot be empty.' }, 400);
+      }
+      summary = trimmedSummary;
+    }
+
+    let occurredAt = existing.occurred_at;
+    if (body.occurredAt !== undefined) {
+      const rawDate = String(body.occurredAt || '').trim();
+      if (!isValidISODate(rawDate)) {
+        return c.json({ error: 'Invalid occurredAt date.' }, 400);
+      }
+      occurredAt = rawDate.slice(0, 10);
+    }
+
+    let kind = existing.kind as InteractionKind;
+    if (body.kind !== undefined) {
+      if (!VALID_KINDS.has(body.kind)) {
+        return c.json({ error: 'Invalid interaction kind.' }, 400);
+      }
+      kind = body.kind;
+    }
+
+    const location =
+      body.location !== undefined
+        ? String(body.location).trim()
+        : existing.location;
+    const followUp =
+      body.followUp !== undefined
+        ? String(body.followUp).trim()
+        : existing.follow_up;
+
+    let followUpDone: number;
+    if (followUp === '') {
+      followUpDone = 0;
+    } else if (body.followUpDone !== undefined) {
+      followUpDone = body.followUpDone ? 1 : 0;
+    } else {
+      followUpDone = existing.follow_up_done === 1 ? 1 : 0;
+    }
+
+    db.prepare(`
+      UPDATE interactions
+      SET occurred_at = ?, kind = ?, location = ?, summary = ?, follow_up = ?, follow_up_done = ?
+      WHERE id = ?
+    `).run(occurredAt, kind, location, summary, followUp, followUpDone, id);
+
+    const updatedRow = db
+      .prepare('SELECT * FROM interactions WHERE id = ?')
+      .get(id) as InteractionRow;
+    const refDate = resolveRefDate(body.referenceDate);
+    const person = buildEnrichedPeople(db, refDate, true).find(
+      (p) => p.id === existing.person_id
+    );
+
+    return c.json({
+      interaction: mapInteractionRow(updatedRow),
+      person
+    });
   });
 
   app.delete('/api/interactions/:id', (c) => {
@@ -746,8 +1015,8 @@ export function createApp(
 
     const tx = db.transaction(() => {
       db.prepare(`
-        INSERT INTO interactions (id, person_id, occurred_at, kind, location, summary, follow_up, raw_input, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO interactions (id, person_id, occurred_at, kind, location, summary, follow_up, follow_up_done, raw_input, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
       `).run(
         interactionId,
         targetPersonId,
